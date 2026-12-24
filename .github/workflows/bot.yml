@@ -2,7 +2,7 @@ name: bot
 on:
   workflow_dispatch:
   schedule:
-    - cron: "10 */4 * * *"
+    - cron: "7 * * * *"
 permissions:
   contents: read
   pages: write
