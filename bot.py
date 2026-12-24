@@ -6,7 +6,8 @@ Simular:   python bot.py simular   (dejar abierto; Ctrl+C para parar)
 import sys, time
 import pandas as pd
 
-EXCHANGE, SYMBOLS, TF = "binance", ["BTC/USDT", "ETH/USDT"], "1h"
+EXCHANGE, SYMBOLS, TF = "binance", ["BTC/USDT", "ETH/USDT", "PAXG/USDT"], "4h"
+ESTRATEGIA = "Actual"   # Actual, MACD, Bollinger o Volumen
 CAPITAL = 10_000          # dinero ficticio, se reparte entre las monedas
 RIESGO = 0.005            # 0,5 % por operacion
 LIMITE_DIA, LIMITE_TOTAL = 0.02, 0.15   # perdidas que frenan nuevas compras
@@ -50,6 +51,17 @@ def indicadores(d):
     d["motivo"] = ""
     for nombre, s in (("Rebote", rebote), ("Ruptura", ruptura), ("Tendencia", cruce)):
         d.loc[s, "motivo"] = nombre
+    if ESTRATEGIA != "Actual":
+        macd = ema(12) - ema(26)
+        linea = macd.ewm(span=9, adjust=False).mean()
+        banda = d.c.rolling(20).mean() - 2 * d.c.rolling(20).std()
+        otras = {
+            "MACD": (macd > linea) & (macd.shift() <= linea.shift()),
+            "Bollinger": (d.c > banda) & (d.c.shift() <= banda.shift()),
+            "Volumen": d.senal & (d.v > 1.5 * d.v.rolling(20).mean().shift()),
+        }
+        d["senal"] = (d.c > e200) & otras[ESTRATEGIA]
+        d["motivo"] = ESTRATEGIA
     return d
 
 def simular(d, capital, ev, inicio, curva=None, estado=None):

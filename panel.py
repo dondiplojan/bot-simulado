@@ -61,7 +61,7 @@ def seccion(sym, d, ev):
     lista = parejas(ops, d, est["precio"])
     cerradas = [x for x in lista if x["tv"] is not None]
     ganadas = sum(x["r"] > 0 for x in cerradas)
-    ahora = (f"&#128994; TIENE {sym[:3]} COMPRADO. Venderá si baja a {est['stop']:,.2f}"
+    ahora = (f"&#128994; TIENE {sym.split("/")[0]} COMPRADO. Venderá si baja a {est['stop']:,.2f}"
              if est["dentro"] else "&#9898; NO TIENE NADA. Esperando señal de compra")
     filas = ""
     for x in lista[::-1][:15]:
@@ -69,7 +69,7 @@ def seccion(sym, d, ev):
         color = "#2ecc71" if x["r"] > 0 else "#ff5c5c"
         filas += (f"<tr><td>{x['n']}</td><td>{hora(x['tc'])}<br>{x['pc']:,.2f}</td><td>{x['motivo']}</td>"
                   f"<td>{venta}</td><td style='color:{color}'>{x['r']:+.2%}</td></tr>")
-    reciente = p.c.iloc[-336:]
+    reciente = p.c[p.index >= p.index[-1] - pd.Timedelta(days=14)]
     marcas = [(t, l, v) for t, l, v in ops if t >= reciente.index[0]]
     return f"""<section><h2>{sym}: {est['precio']:,.2f}</h2><p class="estado">{ahora}</p>
 <p>Prueba nueva: {parte:,.0f} &rarr; <b>{nuevo:,.0f}</b></p>
@@ -81,19 +81,24 @@ def seccion(sym, d, ev):
 {grafico([(eq, "#f1c40f", "Bot"), (hold, "#999999", "Comprar y mantener")])}</section>"""
 
 def comparar(ex, ev):
-    filas, parte = "", bot.CAPITAL / len(bot.SYMBOLS)
-    usado = bot.TF
-    for tf in ("1h", "4h"):
-        bot.TF, total, n = tf, 0, 0
-        for s in bot.SYMBOLS:
-            d = bot.descargar(ex, s, HISTORIA - pd.Timedelta(days=90))
-            final, ops = bot.simular(d, parte, ev, HISTORIA)
+    parte = bot.CAPITAL / len(bot.SYMBOLS)
+    datos = [bot.descargar(ex, s, HISTORIA - pd.Timedelta(days=90)) for s in bot.SYMBOLS]
+    filas, usada = "", bot.ESTRATEGIA
+    for nombre in ("Actual", "MACD", "Bollinger", "Volumen"):
+        bot.ESTRATEGIA, total, caidas, res = nombre, 0, [], []
+        for d in datos:
+            curva = []
+            final, ops = bot.simular(d, parte, ev, HISTORIA, curva)
             total += final
-            n += sum(o[1] == "COMPRA" for o in ops)
-        filas += f"<tr><td>{tf}</td><td>{n}</td><td>{total:,.0f}</td></tr>"
-    bot.TF = usado
-    return f"""<section><h2>¿Operar más es mejor?</h2><p>Mismo periodo, empezando con {bot.CAPITAL:,}.</p>
-<table><tr><th>Velas</th><th>Compras</th><th>Dinero final</th></tr>{filas}</table></section>"""
+            eq = pd.Series(dict(curva))
+            caidas.append((eq / eq.cummax() - 1).min())
+            res += [v[2] * (1 - bot.COSTE) > c[2] * (1 + bot.COSTE) for c, v in zip(ops[::2], ops[1::2])]
+        acierto = f"{sum(res) / len(res):.0%}" if res else "-"
+        filas += f"<tr><td>{nombre}</td><td>{len(res)}</td><td>{acierto}</td><td>{min(caidas):.1%}</td><td>{total:,.0f}</td></tr>"
+    bot.ESTRATEGIA = usada
+    return f"""<section><h2>Comparación de estrategias</h2><p>Datos pasados desde {HISTORIA:%d/%m/%Y},
+empezando con {bot.CAPITAL:,}. El bot usa: <b>{usada}</b>.</p><div style="overflow-x:auto"><table>
+<tr><th>Estrategia</th><th>Cerradas</th><th>Aciertos</th><th>Peor caída</th><th>Dinero final</th></tr>{filas}</table></div></section>"""
 
 def pagina(datos, ev, extra=""):
     cuerpo = "".join(seccion(s, d, ev) for s, d in datos.items())
