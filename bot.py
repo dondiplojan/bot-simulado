@@ -6,7 +6,7 @@ Simular:   python bot.py simular   (dejar abierto; Ctrl+C para parar)
 import sys, time
 import pandas as pd
 
-EXCHANGE, SYMBOLS, TF = "binance", ["BTC/USDT", "ETH/USDT"], "4h"
+EXCHANGE, SYMBOLS, TF = "binance", ["BTC/USDT", "ETH/USDT"], "1h"
 CAPITAL = 10_000          # dinero ficticio, se reparte entre las monedas
 RIESGO = 0.005            # 0,5 % por operacion
 LIMITE_DIA, LIMITE_TOTAL = 0.02, 0.15   # perdidas que frenan nuevas compras
@@ -47,6 +47,9 @@ def indicadores(d):
     ruptura = d.c > d.h.rolling(20).max().shift()             # ruptura
     rebote = (rsi > 35) & (rsi.shift() <= 35)                 # reversion
     d["senal"] = (d.c > e200) & (cruce | ruptura | rebote)
+    d["motivo"] = ""
+    for nombre, s in (("Rebote", rebote), ("Ruptura", ruptura), ("Tendencia", cruce)):
+        d.loc[s, "motivo"] = nombre
     return d
 
 def simular(d, capital, ev, inicio, curva=None, estado=None):

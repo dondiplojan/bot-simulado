@@ -5,11 +5,11 @@ import bot
 
 HISTORIA = pd.Timestamp("2026-07-01", tz="UTC")   # desde aqui: datos pasados
 VIVO = pd.Timestamp("2026-12-24", tz="UTC")       # desde aqui: datos nuevos
-URL = "https://data-api.binance.vision/api/v3/klines?symbol={}&interval=4h&startTime={}&limit=1000"
+URL = "https://data-api.binance.vision/api/v3/klines?symbol={}&interval={}&startTime={}&limit=1000"
 
 class Binance:   # solo datos publicos, sin claves
     def fetch_ohlcv(self, sym, tf, since, limit):
-        with urllib.request.urlopen(URL.format(sym.replace("/", ""), since), timeout=30) as r:
+        with urllib.request.urlopen(URL.format(sym.replace("/", ""), tf, since), timeout=30) as r:
             return [[x[0], *map(float, x[1:6])] for x in json.load(r)]
 
 def grafico(series, marcas=()):
@@ -33,6 +33,22 @@ def grafico(series, marcas=()):
     g += f'<text x="70" y="255">{t0:%d/%m/%Y}</text><text x="715" y="255">{t1:%d/%m/%Y}</text></svg>'
     return g + "".join(f'<b style="color:{c}">&#9632; {n}</b> ' for _, c, n in series)
 
+def hora(t):
+    return t.tz_convert("Europe/Madrid").strftime("%d/%m %H:%M")
+
+def parejas(ops, d, precio_actual):
+    motivos = bot.indicadores(d).set_index("t").motivo.shift()
+    lista = []
+    for t, lado, p in ops:
+        if lado == "COMPRA":
+            lista.append(dict(tc=t, pc=p, tv=None, pv=precio_actual, motivo=motivos[t]))
+        else:
+            lista[-1].update(tv=t, pv=p)
+    for n, x in enumerate(lista, 1):
+        x["n"] = n
+        x["r"] = x["pv"] * (1 - bot.COSTE) / (x["pc"] * (1 + bot.COSTE)) - 1
+    return lista
+
 def seccion(sym, d, ev):
     parte = bot.CAPITAL / len(bot.SYMBOLS)
     curva, est = [], {}
@@ -41,29 +57,58 @@ def seccion(sym, d, ev):
     p = d[d.t >= HISTORIA].set_index("t")
     hold = parte * p.c / p.o.iloc[0]
     caida = (eq / eq.cummax() - 1).min()
-    nuevo, ops_vivo = bot.simular(d, parte, ev, VIVO) if d.t.iloc[-1] >= VIVO else (parte, [])
-    ahora = (f"COMPRADO. Venderá si el precio baja a {est['stop']:,.2f}" if est["dentro"]
-             else "FUERA, esperando una señal de compra")
-    filas = "".join(f"<tr><td>{t:%d/%m %H:%M}</td><td>{l}</td><td>{v:,.2f}</td></tr>" for t, l, v in ops[::-1][:10])
-    return f"""<section><h2>{sym}: {est['precio']:,.2f}</h2><p><b>{ahora}</b></p>
-<p>Datos nuevos desde {VIVO:%d/%m/%Y}: {parte:,.0f} &rarr; {nuevo:,.0f} ({len(ops_vivo)} operaciones)</p>
-<h3>Precio (verde compra, rojo venta)</h3>{grafico([(p.c, "#58a6ff", "Precio")], ops)}
-<h3>Dinero ficticio desde {HISTORIA:%d/%m/%Y}: {final:,.0f} (peor caída {caida:.1%})</h3>
-{grafico([(eq, "#f1c40f", "Bot"), (hold, "#999999", "Comprar y mantener")])}
-<h3>Últimas operaciones (UTC)</h3><table>{filas}</table></section>"""
+    nuevo = bot.simular(d, parte, ev, VIVO)[0] if d.t.iloc[-1] >= VIVO else parte
+    lista = parejas(ops, d, est["precio"])
+    cerradas = [x for x in lista if x["tv"] is not None]
+    ganadas = sum(x["r"] > 0 for x in cerradas)
+    ahora = (f"&#128994; TIENE {sym[:3]} COMPRADO. Venderá si baja a {est['stop']:,.2f}"
+             if est["dentro"] else "&#9898; NO TIENE NADA. Esperando señal de compra")
+    filas = ""
+    for x in lista[::-1][:15]:
+        venta = f"{hora(x['tv'])}<br>{x['pv']:,.2f}" if x["tv"] is not None else "Aún abierta"
+        color = "#2ecc71" if x["r"] > 0 else "#ff5c5c"
+        filas += (f"<tr><td>{x['n']}</td><td>{hora(x['tc'])}<br>{x['pc']:,.2f}</td><td>{x['motivo']}</td>"
+                  f"<td>{venta}</td><td style='color:{color}'>{x['r']:+.2%}</td></tr>")
+    reciente = p.c.iloc[-336:]
+    marcas = [(t, l, v) for t, l, v in ops if t >= reciente.index[0]]
+    return f"""<section><h2>{sym}: {est['precio']:,.2f}</h2><p class="estado">{ahora}</p>
+<p>Prueba nueva: {parte:,.0f} &rarr; <b>{nuevo:,.0f}</b></p>
+<h3>Operaciones</h3><div style="overflow-x:auto"><table><tr><th>N.º</th><th>&#128994; Compró</th><th>Por qué</th>
+<th>&#128308; Vendió</th><th>Resultado</th></tr>{filas}</table></div>
+<h3>Últimos 14 días (punto verde compra, rojo venta)</h3>{grafico([(reciente, "#58a6ff", "Precio")], marcas)}
+<h3>Desde {HISTORIA:%d/%m/%Y}: {parte:,.0f} &rarr; {final:,.0f}</h3>
+<p>Peor caída {caida:.1%}. Ganó {ganadas} de {len(cerradas)} operaciones cerradas.</p>
+{grafico([(eq, "#f1c40f", "Bot"), (hold, "#999999", "Comprar y mantener")])}</section>"""
 
-def pagina(datos, ev):
+def comparar(ex, ev):
+    filas, parte = "", bot.CAPITAL / len(bot.SYMBOLS)
+    usado = bot.TF
+    for tf in ("1h", "4h"):
+        bot.TF, total, n = tf, 0, 0
+        for s in bot.SYMBOLS:
+            d = bot.descargar(ex, s, HISTORIA - pd.Timedelta(days=90))
+            final, ops = bot.simular(d, parte, ev, HISTORIA)
+            total += final
+            n += sum(o[1] == "COMPRA" for o in ops)
+        filas += f"<tr><td>{tf}</td><td>{n}</td><td>{total:,.0f}</td></tr>"
+    bot.TF = usado
+    return f"""<section><h2>¿Operar más es mejor?</h2><p>Mismo periodo, empezando con {bot.CAPITAL:,}.</p>
+<table><tr><th>Velas</th><th>Compras</th><th>Dinero final</th></tr>{filas}</table></section>"""
+
+def pagina(datos, ev, extra=""):
     cuerpo = "".join(seccion(s, d, ev) for s, d in datos.items())
     return f"""<!doctype html><html lang="es"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Mi bot simulado</title>
 <style>body{{background:#0d1117;color:#eee;font-family:sans-serif;max-width:850px;margin:auto;padding:12px}}
 section{{background:#161b22;border-radius:10px;padding:14px;margin:14px 0}}svg{{width:100%}}
-text{{fill:#aaa;font-size:12px}}td{{padding:3px 12px}}</style>
-<h1>Mi bot (dinero ficticio)</h1><p>Actualizado: {pd.Timestamp.now(tz="UTC"):%d/%m/%Y %H:%M} UTC.
-Lo anterior al {VIVO:%d/%m} es una prueba con datos pasados.</p>{cuerpo}"""
+text{{fill:#aaa;font-size:12px}}td,th{{padding:5px 8px;border-bottom:1px solid #333;text-align:left}}
+.estado{{font-size:1.2em;font-weight:bold}}</style>
+<h1>Mi bot (dinero ficticio)</h1><p>Actualizado: {hora(pd.Timestamp.now(tz="UTC"))} (hora peninsular).
+Revisa el mercado cada hora aproximadamente y solo actúa si hay señal.
+Las operaciones anteriores al {VIVO:%d/%m/%Y} son una prueba con datos pasados.</p>{cuerpo}{extra}"""
 
 if __name__ == "__main__":
     ex, ev = Binance(), bot.eventos()
     datos = {s: bot.descargar(ex, s, HISTORIA - pd.Timedelta(days=90)) for s in bot.SYMBOLS}
     os.makedirs("web", exist_ok=True)
-    open("web/index.html", "w", encoding="utf-8").write(pagina(datos, ev))
+    open("web/index.html", "w", encoding="utf-8").write(pagina(datos, ev, comparar(ex, ev)))
